@@ -1,0 +1,111 @@
+# Pipeline MLOps del taller:
+# Validar datos -> Entrenar y evaluar (puerta de calidad) -> Registrar y desplegar -> Monitorear
+# Se ejecuta solo con cada commit en main: cambiar datos o configuración = nuevo entrenamiento.
+name: Pipeline MLOps
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pipeline-ml
+  cancel-in-progress: false
+
+env:
+  EJECUTAR: java -Dstdout.encoding=UTF-8 -cp target/classes
+
+jobs:
+  validar:
+    name: 1. Validar datos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: mvn -B -q compile
+      - name: Revisar formato y rangos de los datos
+        run: $EJECUTAR mlops.PasoValidarDatos
+
+  entrenar:
+    name: 2. Entrenar y evaluar
+    needs: validar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: mvn -B -q compile
+      - name: Entrenar, evaluar y aplicar la puerta de calidad
+        run: $EJECUTAR mlops.PasoEntrenarEvaluar
+      - name: Leer la versión del modelo
+        id: version
+        run: echo "valor=$(grep '^modelo.version' pipeline.properties | cut -d= -f2 | tr -d ' \r')" >> "$GITHUB_OUTPUT"
+      - name: Guardar el modelo en el registro
+        uses: actions/upload-artifact@v7
+        with:
+          name: modelo-v${{ steps.version.outputs.valor }}
+          path: salida/modelo.properties
+
+  desplegar:
+    name: 3. Registrar y desplegar
+    needs: entrenar
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.despliegue.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: mvn -B -q compile
+      - name: Traer el modelo aprobado del registro
+        uses: actions/download-artifact@v8
+        with:
+          pattern: modelo-v*
+          merge-multiple: true
+          path: salida
+      - name: Generar la aplicación de producción
+        run: $EJECUTAR mlops.PasoDesplegar
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: salida/sitio
+      - id: despliegue
+        uses: actions/deploy-pages@v5
+
+  monitorear:
+    name: 4. Monitorear producción
+    needs: desplegar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: mvn -B -q compile
+      - name: Traer el modelo en producción
+        uses: actions/download-artifact@v8
+        with:
+          pattern: modelo-v*
+          merge-multiple: true
+          path: salida
+      - name: Comparar datos de producción con los de entrenamiento
+        run: $EJECUTAR mlops.PasoMonitorear
+    
